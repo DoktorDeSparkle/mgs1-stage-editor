@@ -1,0 +1,143 @@
+# MGS1 Stage Editor
+
+> **Work in progress.** The archive format tooling round-trips byte-exact on
+> every retail disc, but this is an active research project. Interfaces, file
+> layouts and manifest formats may change without notice, and some tools are
+> still missing pieces — see [TODO.md](TODO.md). Back up your files.
+
+Tools for extracting, modifying and rebuilding `STAGE.DIR`, the stage archive
+from *Metal Gear Solid* for the PlayStation, and for keeping its references into
+the game's other archives correct after those archives are rebuilt.
+
+It was built to support subtitle and undub work, where rebuilding `RADIO.DAT`,
+`DEMO.DAT`, `VOX.DAT` or `ZMOVIE.STR` moves their contents and leaves the
+pointers inside `STAGE.DIR` stale.
+
+## No game data is included
+
+This repository contains **only original tooling and format documentation**.
+It ships no game files, no extracted assets, no script text and no dialogue.
+You need your own legally obtained copy of the game to use it.
+
+Anything derived from game data — extracted stages, scan results, radio call
+mappings — is generated locally and excluded by `.gitignore`. Please keep it
+that way if you contribute.
+
+## Requirements
+
+- Python 3.9+
+- No third-party packages; standard library only
+
+## Supported discs
+
+Verified on all six retail discs:
+
+| Version | Disc 1 | Disc 2 |
+|---|---|---|
+| Japanese | ✓ | ✓ |
+| USA | ✓ | ✓ |
+| Integral | ✓ | ✓ |
+
+"Verified" means extract → recompile reproduces the original `STAGE.DIR`
+byte-for-byte, and the reference patcher passes its identity, shift and
+blast-radius tests. Integral discs need `--integral` for RADIO references; the
+patcher detects the mismatch and refuses to write if you forget.
+
+## Tools
+
+### Archive
+
+| Script | Purpose |
+|---|---|
+| `mgs_stage_extract.py` | Extract every stage and file, with JSON manifests |
+| `mgs_stage_recompile.py` | Rebuild `STAGE.DIR` from extracted files (or from raw stage blobs with `--raw`) |
+| `mgs_stage_test.py` | Round-trip test: extract, recompile both ways, compare hashes |
+| `mgs_stage_diff.py` | Locate differences between two `STAGE.DIR` files |
+| `mgs_stage_index.py` | Map every file in the archive in memory, without extracting |
+
+```bash
+python3 mgs_stage_extract.py STAGE.DIR extracted/
+# ... edit files in extracted/stage_NNN_name/ ...
+python3 mgs_stage_recompile.py extracted/ STAGE_new.DIR
+python3 mgs_stage_test.py STAGE.DIR
+```
+
+### Cross-archive references
+
+`STAGE.DIR` points into the other archives from inside its GCL script bytecode.
+
+| Script | Purpose |
+|---|---|
+| `mgs_stage_refs.py` | Reference formats and scanner (library) |
+| `mgs_stage_offsets.py` | Report references, or rewrite them after a rebuild |
+| `mgs_stage_offsets_test.py` | Identity / shift / blast-radius tests for the patcher |
+| `mgs_zmovie_table.py` | Read or rewrite the movie table at the head of `ZMOVIE.STR` |
+
+```bash
+# What does this STAGE.DIR point at?
+python3 mgs_stage_offsets.py STAGE.DIR --report
+
+# Repoint references after rebuilding the target archives
+python3 mgs_stage_offsets.py STAGE.DIR -o STAGE_new.DIR \
+    --demo  old-demo.json  new-demo.json \
+    --vox   old-vox.json   new-vox.json \
+    --radio old-radio.json new-radio.json
+
+# Movies are positioned by ZMOVIE.STR's own table, not by STAGE.DIR
+python3 mgs_zmovie_table.py ZMOVIE.STR --stage STAGE.DIR
+```
+
+Offset maps are JSON objects of `{"entry_id": "hex byte offset"}`. Old and new
+maps are joined on the entry id.
+
+Scans cover only the `.sb` and `.gcx` regions that can hold script bytecode —
+about 14% of the archive. That is several times faster than sweeping the whole
+file and avoids false matches in texture and audio data. Pass `--full` to the
+research scanners to sweep everything anyway.
+
+### Research
+
+| Path | Purpose |
+|---|---|
+| `research-scripts/` | Per-stage catalogues of radio call and demo references |
+| `radio_call_matcher.py`, `radio_matcher/` | Match Japanese radio call offsets to their USA counterparts |
+
+These read game data from a local source tree, so their output is not
+committed. `research-scripts/scan_*.sh` look for it beside this repo and accept
+`BUILD_SRC=/path/to/build-src` to point elsewhere.
+
+## Format documentation
+
+[CLAUDE.md](CLAUDE.md) is the working reference for everything learned so far:
+the `STAGE.DIR` layout, the c-family packed region, GCL bytecode encoding, every
+reference pattern and the `ZMOVIE.STR` movie table. It started as notes for an
+AI coding assistant and doubles as the most complete description of the format
+in the repo.
+
+## Status
+
+Working:
+
+- Byte-exact extract and rebuild of `STAGE.DIR`
+- Reference scanning for RADIO, DEMO, VOX and ZMOVIE
+- Reference patching for RADIO, DEMO and VOX
+- `ZMOVIE.STR` movie table rewriting
+
+Known gaps (details in [TODO.md](TODO.md)):
+
+- VOX patching covers `sound -v` but not `sound -g`, the game-over voice line
+- RADIO patching preserves each reference's sector-span byte unless call sizes
+  are supplied with `--radio-sizes`
+
+## Acknowledgements
+
+Format details for GCL bytecode, the CD file table and the movie table were
+confirmed against [FoxdieTeam/mgs_reversing](https://github.com/FoxdieTeam/mgs_reversing),
+the *Metal Gear Solid Integral* decompilation project. No code from it is
+included here.
+
+## Legal
+
+This is an unofficial fan project, not affiliated with or endorsed by Konami.
+*Metal Gear Solid* is a trademark of Konami Digital Entertainment. All game
+content remains the property of its respective owners.

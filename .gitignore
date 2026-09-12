@@ -1,0 +1,26 @@
+# Extracted stage trees (hundreds of MB, regenerate with mgs_stage_extract.py)
+/jpn/
+/integral/
+/usa/
+
+# Recompiler / test output
+STAGE*.DIR
+*.DIR
+
+# Python
+__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
+
+# Local editor / tool settings
+.claude/settings.local.json
+
+# Derived from copyrighted game data -- regenerate locally, never commit.
+# radio_call_mapping.json embeds Japanese and English script text;
+# scan_results/ holds byte snippets and paths from the source discs.
+radio_call_mapping.json
+scan_results/
+*-Iseeva.json
+*.xml
