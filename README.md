@@ -49,18 +49,37 @@ patcher detects the mismatch and refuses to write if you forget.
 
 | Script | Purpose |
 |---|---|
-| `mgs_stage_extract.py` | Extract every stage and file, with JSON manifests |
-| `mgs_stage_recompile.py` | Rebuild `STAGE.DIR` from extracted files (or from raw stage blobs with `--raw`) |
-| `mgs_stage_test.py` | Round-trip test: extract, recompile both ways, compare hashes |
+| `mgs_stage_extract.py` | Extract every stage and file with original names where known; `--dar` also unpacks every `.dar` |
+| `mgs_stage_recompile.py` | Rebuild `STAGE.DIR` from the editable file lists (or `--manifest`, or raw stage blobs with `--raw`) |
+| `mgs_dar.py` | Unpack or pack a single `.dar` texture/model archive |
+| `mgs_fetch_names.py` | Download JoyDict's filename lists and build the local name dictionary |
+| `mgs_stage_test.py` | Round-trip test: extract, recompile all three ways, compare hashes |
+| `mgs_stage_list_test.py` | Edit and guard tests: odd-size edits, added and renamed files, `.dar` edits, stage reordering, every refusal |
 | `mgs_stage_diff.py` | Locate differences between two `STAGE.DIR` files |
 | `mgs_stage_index.py` | Map every file in the archive in memory, without extracting |
 
 ```bash
-python3 mgs_stage_extract.py STAGE.DIR extracted/
-# ... edit files in extracted/stage_NNN_name/ ...
+python3 mgs_fetch_names.py            # once: build names/joydict.txt
+python3 mgs_stage_extract.py STAGE.DIR extracted/ --dar
+# ... edit files, extracted/stages.txt, stage_NNN_name/data.cnf,
+#     or the members inside stage_NNN_name/*.dar.d/ ...
 python3 mgs_stage_recompile.py extracted/ STAGE_new.DIR
 python3 mgs_stage_test.py STAGE.DIR
 ```
+
+Each stage's `data.cnf` lists its files in load order under `.sound`,
+`.resident`, `.nocache` and `.cache` headings. A file's id is the game's hash of
+its name unless the line gives `id=XXXX`, so adding a file is a matter of
+dropping it in the directory and listing it. `stages.txt` sets stage order. The
+recompiler refuses anything it can't build faithfully — unlisted or missing
+files, hex-looking names without an id, a `.dar` edited both directly and
+through its folder, and so on — and writes nothing when it does.
+
+File names come from [JoyDict](https://github.com/Joy-Division/JoyDict)'s list of
+original MGS1 filenames. JoyDict has no license, so it is not included here:
+`mgs_fetch_names.py` downloads it from a pinned commit into `names/joydict.txt`
+(gitignored). Without it, or with `--no-names`, files are named by hex id.
+`--stage s03a,d01a` extracts only the named stages.
 
 ### Cross-archive references
 
@@ -90,7 +109,7 @@ python3 mgs_zmovie_table.py ZMOVIE.STR --stage STAGE.DIR
 Offset maps are JSON objects of `{"entry_id": "hex byte offset"}`. Old and new
 maps are joined on the entry id.
 
-Scans cover only the `.sb` and `.gcx` regions that can hold script bytecode —
+Scans cover only the `.gcx` scripts and `.bin` overlays that can hold script bytecode —
 about 14% of the archive. That is several times faster than sweeping the whole
 file and avoids false matches in texture and audio data. Pass `--full` to the
 research scanners to sweep everything anyway.
@@ -118,7 +137,8 @@ in the repo.
 
 Working:
 
-- Byte-exact extract and rebuild of `STAGE.DIR`
+- Byte-exact extract and rebuild of `STAGE.DIR`, including `.dar` archives
+- Editable file lists: add, remove, rename and reorder files and stages
 - Reference scanning for RADIO, DEMO, VOX and ZMOVIE
 - Reference patching for RADIO, DEMO and VOX
 - `ZMOVIE.STR` movie table rewriting
@@ -130,6 +150,9 @@ Known gaps (details in [TODO.md](TODO.md)):
   are supplied with `--radio-sizes`
 
 ## Acknowledgements
+
+Original filenames come from [JoyDict](https://github.com/Joy-Division/JoyDict)
+by Joy-Division, fetched at use time and not redistributed.
 
 Format details for GCL bytecode, the CD file table and the movie table were
 confirmed against [FoxdieTeam/mgs_reversing](https://github.com/FoxdieTeam/mgs_reversing),

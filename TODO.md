@@ -18,7 +18,7 @@ they catch `sound -v` and nothing else.
 
 Evidence that the `-g` hits are real and not pattern noise:
 
-- all 2300 land inside `.gcx` files — none in `.sb`, none in texture or audio data
+- all 2300 land inside `.gcx` files — none in the `.bin` overlays, none in texture or audio data
 - only 27 distinct values
 - every value is a valid VOX.DAT block (VOX.DAT tops out at block 98,885)
 - the decomp names the destination `GM_GameOverVox`

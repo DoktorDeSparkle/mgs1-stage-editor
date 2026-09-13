@@ -12,7 +12,7 @@ Call reference pattern (8 bytes):
 The frequency bytes identify the codec contact. The call offset points into
 RADIO.DAT where the actual dialogue data lives.
 
-Only the GCL-bearing regions of the archive (.sb stage binaries and .gcx
+Only the GCL-bearing regions of the archive (.bin stage overlays and .gcx
 scripts, ~14% of the file) are scanned; see mgs_stage_index.  Pass --full to
 sweep every byte, which is ~7x slower and turns up false positives in texture
 and audio data.
@@ -134,7 +134,7 @@ def main():
     parser.add_argument('--integral', action='store_true',
                         help='Use Integral format (2-byte block index for radio offset)')
     parser.add_argument('--full', action='store_true',
-                        help='Scan every byte instead of just the .sb/.gcx regions')
+                        help='Scan every byte instead of just the .bin/.gcx regions')
     args = parser.parse_args()
 
     with open(args.filename, 'rb') as f:
@@ -158,7 +158,7 @@ def main():
     scanned_bytes = sum(e - s for rs in ranges.values() for s, e in rs)
     print(f"  Scanning {scanned_bytes} bytes "
           f"({scanned_bytes / len(data) * 100:.1f}% of the archive"
-          f"{'' if args.full else ', .sb/.gcx only'})")
+          f"{'' if args.full else ', .bin/.gcx only'})")
 
     for name, start, end in toc:
         calls = []

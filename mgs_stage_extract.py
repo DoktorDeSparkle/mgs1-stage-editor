@@ -1,109 +1,61 @@
 #!/usr/bin/env python3
 """
-MGS1 PSX STAGE.DIR Extractor (Fixed for block-based TOC format)
+MGS1 PSX STAGE.DIR Extractor
 Extracts all files from Metal Gear Solid (PS1) STAGE.DIR archive.
 
-This version handles the format where the master TOC contains:
+The master TOC holds, per stage:
   - Stage name (8 bytes ASCII, null-padded/terminated)
   - Start block number (4 bytes uint32 LE), where block size = 0x800
 
+Output, per stage directory ``stage_NNN_name/``:
+  - every file, named from the dictionary where possible (see mgs_names)
+  - data.cnf        the file list mgs_stage_recompile.py rebuilds from
+  - _manifest.json  offsets, sizes and raw TOC bytes (used by --manifest and
+                    by mgs_stage_diff.py)
+  - _raw_stage.bin  the untouched stage block (used by --raw)
+and at the top level stages.txt (stage order) and _master_manifest.json.
+
+With --stage only the named stages are extracted.  stages.txt and
+_master_manifest.json still list every stage (and are left alone if the
+output directory already has them), so recompiling a partial extraction fails
+on the missing directories instead of producing a partial STAGE.DIR.
+
+With --dar every .dar is also unpacked into a ``NAME.dar.d/`` folder, which
+the recompiler packs back in place of the .dar (see mgs_dar.resolve).
+
 Usage:
-  python3 mgs_stage_extract.py <STAGE.DIR> [output_directory]
+  python3 mgs_stage_extract.py STAGE.DIR [output_directory]
+      [--stage NAME[,NAME...]] [--dar] [--no-names] [--dict FILE]
 """
 
+import argparse
+import re
 import sys
 import os
 import struct
 import json
 from pathlib import Path
 
+import mgs_dar
+from mgs_names import (C_TERMINATOR_LETTER, DEFAULT_DICTIONARY, REGION_SECTIONS,
+                       Namer, ext_name, format_list_line, load_names)
+
 SECTOR_SIZE = 0x800  # 2048 bytes - PSX CD-ROM sector size
 
-# Extension mapping based on psxspx documentation
-EXTENSION_MAP = {
-    # Stage/Script files
-    (0x73, 0x62): "sb",    # 's','b' - stage binary (MIPS code)
-    (0x73, 0x65): "se",    # 's','e' - sound effects
-    (0x73, 0x77): "sw",    # 's','w' - wave archive
-    (0x73, 0x67): "sgt",   # 's','g' - stage sound data
-    (0x73, 0x6D): "mt3",   # 's','m' - sound/music nested archives
-
-    # DAR texture/model archives
-    (0x64, 0x61): "dar",   # 'd','a' - DAR texture/model archive
-    (0x64, 0x00): "dar",
-    (0x6E, 0x64): "dar",   # 'n','d' - texture archive with PCX
-    (0x6E, 0x00): "dar",
-    (0x72, 0x64): "dar",   # 'r','d' - misc archive (rdar)
-
-    # Textures
-    (0x70, 0x63): "pcx",   # 'p','c' - PCX bitmap
-    (0x70, 0x00): "pcx",
-
-    # 3D Models & Animations
-    (0x6B, 0x6D): "kmd",   # 'k','m' - KMD 3D model
-    (0x6B, 0x00): "kmd",
-    (0x6F, 0x61): "oar",   # 'o','a' - OAR animation archive
-    (0x6F, 0x00): "oar",
-    (0x7A, 0x6D): "zmd",   # 'z','m' - ZMD animation data
-    (0x7A, 0x00): "zmd",
-
-    # Scripts & Effects
-    (0x67, 0x63): "gcx",   # 'g','c' - GCX compiled script
-    (0x67, 0x00): "gcx",
-    (0x65, 0x66): "efx",   # 'e','f' - EFX effects
-    (0x65, 0x00): "efx",
-    (0x68, 0x7A): "hzm",   # 'h','z' - HZM hazard/collision
-    (0x68, 0x00): "hzm",
-    (0x6C, 0x69): "lit",   # 'l','i' - LIT lighting
-    (0x6C, 0x00): "lit",
-    (0x77, 0x76): "wvx",   # 'w','v' - WVX wave effects
-    (0x77, 0x00): "wvx",
-
-    # Archives
-    (0x72, 0x61): "rar",   # 'r','a' - RAR misc archive
-    (0x72, 0x70): "rpk",   # 'r','p' - RPK resource pack
-    (0x72, 0x00): "rar",
-
-    # C-family files (packed with offsets, not sizes)
-    # These use family='c' (0x63) with various type bytes
-    (0x63, 0x63): "con",   # 'c','c' - generic/variable format
-    (0x63, 0x67): "gcx",   # 'c','g' - bytecode functions
-    (0x63, 0x68): "hzm",   # 'c','h' - unknown format
-    (0x63, 0x69): "img",   # 'c','i' - generic format
-    (0x63, 0x6B): "kmd",   # 'c','k' - model files (pat_xxx)
-    (0x63, 0x6C): "lit",   # 'c','l' - lights data
-    (0x63, 0x6F): "oar",   # 'c','o' - OARa format (packed, like every c-family type)
-    (0x63, 0x70): "pcc",   # 'c','p' - PCX bitmap (packed)
-    (0x63, 0x72): "rar",   # 'c','r' - sNRJ1F format
-    (0x63, 0x73): "sgt",   # 'c','s' - generic format
-    (0x63, 0x7A): "zmd",   # 'c','z' - KMDa format
-    (0x63, 0x00): "con",   # fallback for unknown c-family
-
-    # Other
-    (0x62, 0x69): "bin",   # 'b','i' - BIN binary data
-    (0x62, 0x00): "bin",
-    (0x69, 0x6D): "img",   # 'i','m' - IMG image
-    (0x69, 0x00): "img",
-    (0x6D, 0x74): "mt3",   # 'm','t' - MT3 data
-}
+STAGE_LIST_NAME = "stages.txt"
+FILE_LIST_NAME = "data.cnf"
 
 
-def get_extension(family: int, type_byte: int) -> str:
-    """Determine file extension from family and type bytes."""
-    key = (family, type_byte)
-    if key in EXTENSION_MAP:
-        return EXTENSION_MAP[key]
-    if (family, 0x00) in EXTENSION_MAP:
-        return EXTENSION_MAP[(family, 0x00)]
-    if 0x20 < family < 0x7F:
-        fc = chr(family)
-        if 0x20 < type_byte < 0x7F:
-            return f"{fc}{chr(type_byte)}"
-        elif type_byte == 0:
-            return fc
-        else:
-            return f"{fc}{type_byte:02x}"
-    return f"dat_{family:02x}_{type_byte:02x}"
+def get_extension(region: int, letter: int) -> str:
+    """Extension for a TOC entry.
+
+    The extension depends only on the letter byte; the region byte says where
+    the file is loaded (see mgs_names).  The manifests keep calling the two
+    bytes ``family`` and ``type`` so that existing extractions stay readable.
+    """
+    if letter == C_TERMINATOR_LETTER:
+        return "cterm"
+    return ext_name(letter)
 
 
 def align_up(value: int, alignment: int) -> int:
@@ -152,20 +104,34 @@ def read_toc_entries(data: bytes, toc_offset: int):
     return entries
 
 
+def check_toc_order(entries):
+    """Return None if the TOC follows ``(s|r|n)* c+ T s*``, else a description.
+
+    That is the order on every retail stage, and the only one data.cnf can
+    describe: the c-family terminator is implied by the end of the .cache
+    section rather than listed.
+    """
+    seq = "".join("T" if e.get("is_c_terminator") else chr(e["family"])
+                  for e in entries)
+    if re.fullmatch(r"[srn]*c+Ts*", seq):
+        return None
+    return seq
+
+
 def extract_stage_files(stage_data: bytes, stage_name: str, output_dir: Path,
-                        stage_index: int):
+                        stage_index: int, names=None, unpack_dars=False):
     """Extract files from a single stage's data block.
 
-    Stage layout (verified against every stage of usa-d1 / jpn-d1):
+    Stage layout (verified against every stage of all six retail discs):
 
         [TOC][pad to 0x800]
-        [normal files listed before the c-terminator, each 0x800-aligned]
+        [files listed before the c-terminator, each 0x800-aligned]
         [c-family packed region, 0x800-aligned start, members 4-byte aligned]
         [pad to 0x800]
-        [normal files listed after the c-terminator, each 0x800-aligned]
+        [files listed after the c-terminator, each 0x800-aligned]
 
-    TOC entry order is always ``n+ c+ T n*`` -- normal entries are never
-    interleaved among the packed ones.
+    TOC entry order is always ``s? r? n* c+ T s*``: the overlay .bin, .dar
+    archives, the packed .cache files, then sound data.
     """
     if len(stage_data) < 8:
         print(f"  WARNING: Stage {stage_name} too small ({len(stage_data)} bytes)")
@@ -194,7 +160,9 @@ def extract_stage_files(stage_data: bytes, stage_name: str, output_dir: Path,
         post_entries = entries[term_idx + 1:]
         c_total = entries[term_idx]["size"]
 
-    ext_counts = {}
+    namer = Namer(names if names is not None else load_names(enabled=False),
+                  hint=stage_name)
+    list_lines = {}    # id(entry) -> data.cnf line
     manifest = {
         "stage_name": stage_name,
         "stage_index": stage_index,
@@ -205,37 +173,38 @@ def extract_stage_files(stage_data: bytes, stage_name: str, output_dir: Path,
         "files": [],
     }
 
-    def next_filename(entry):
-        ext = get_extension(entry["family"], entry["type"])
-        ext_counts[ext] = ext_counts.get(ext, 0) + 1
-        count = ext_counts[ext]
-        suffix = f"_{count - 1}" if count > 1 else ""
-        return f"{entry['file_id']:04x}{suffix}.{ext}"
+    # Name every entry in TOC order so duplicate suffixes are stable.
+    filenames = {}
+    for entry in entries:
+        if entry.get("is_c_terminator"):
+            continue
+        filename, explicit, note = namer.name(entry["file_id"], entry["type"])
+        filenames[id(entry)] = filename
+        list_lines[id(entry)] = format_list_line(filename, entry["file_id"],
+                                                 explicit, note)
+
+    def write_file(filename, blob, expected):
+        (output_dir / filename).write_bytes(blob)
+        if len(blob) < expected:
+            print(f"    WARNING: Truncated {filename} ({len(blob)} of {expected} bytes)")
+            return False
+        if unpack_dars and filename.endswith(".dar"):
+            try:
+                count = mgs_dar.unpack(blob, mgs_dar.folder_for(output_dir / filename),
+                                       namer.names, filename,
+                                       hint=stage_name)
+                print(f"      unpacked {count} members")
+            except mgs_dar.DarError as e:
+                print(f"    WARNING: {filename} not unpacked: {e}")
+        return True
 
     def emit_normal(entry, offset, post_c):
         """Write one sector-aligned normal file; return the next cursor."""
         file_size = entry["size"]
-        if file_size == 0:
-            manifest["files"].append({
-                "filename": None,
-                "file_id": entry["file_id"],
-                "family": entry["family"],
-                "type": entry["type"],
-                "size": 0,
-                "offset": offset,
-                "is_c_family": False,
-                "post_c_family": post_c,
-            })
-            return offset
-
-        filename = next_filename(entry)
+        filename = filenames[id(entry)]
         end = min(offset + file_size, len(stage_data))
-        if offset < len(stage_data):
-            (output_dir / filename).write_bytes(stage_data[offset:end])
-            if end < offset + file_size:
-                print(f"    WARNING: Truncated {filename} "
-                      f"({end - offset} of {file_size} bytes)")
-            else:
+        if offset <= len(stage_data):
+            if write_file(filename, stage_data[offset:end], file_size):
                 print(f"    {filename} ({file_size} bytes @ 0x{offset:X})")
         else:
             print(f"    WARNING: {filename} beyond data bounds")
@@ -254,11 +223,12 @@ def extract_stage_files(stage_data: bytes, stage_name: str, output_dir: Path,
 
     current_offset = data_start
 
-    # 1. Normal files preceding the c-family terminator
+    # 1. Files preceding the c-family terminator
     for entry in pre_entries:
         current_offset = emit_normal(entry, current_offset, post_c=False)
 
     # 2. The packed c-family region
+    bad_c_order = False
     if c_entries:
         c_base = current_offset
         for i, entry in enumerate(c_entries):
@@ -272,17 +242,16 @@ def extract_stage_files(stage_data: bytes, stage_name: str, output_dir: Path,
             else:
                 next_off = rel_offset
             file_size = next_off - rel_offset
-            if file_size <= 0:
+            if file_size < 0:
+                print(f"    WARNING: c-family offsets go backwards at "
+                      f"{filenames[id(entry)]}; data.cnf cannot describe this stage")
+                bad_c_order = True
                 continue
 
-            filename = next_filename(entry)
+            filename = filenames[id(entry)]
             end = min(abs_offset + file_size, len(stage_data))
-            if abs_offset < len(stage_data):
-                (output_dir / filename).write_bytes(stage_data[abs_offset:end])
-                if end < abs_offset + file_size:
-                    print(f"    WARNING: Truncated {filename} "
-                          f"({end - abs_offset} of {file_size} bytes)")
-                else:
+            if abs_offset <= len(stage_data):
+                if write_file(filename, stage_data[abs_offset:end], file_size):
                     print(f"    {filename} (c-family, {file_size} bytes @ 0x{abs_offset:X})")
             else:
                 print(f"    WARNING: {filename} beyond data bounds")
@@ -303,7 +272,7 @@ def extract_stage_files(stage_data: bytes, stage_name: str, output_dir: Path,
             manifest["c_family_base_offset"] = c_base
             current_offset = align_up(c_base + c_total, SECTOR_SIZE)
 
-    # 3. Normal files listed after the terminator resume past the packed region
+    # 3. Files listed after the terminator resume past the packed region
     for entry in post_entries:
         current_offset = emit_normal(entry, current_offset, post_c=True)
 
@@ -312,22 +281,52 @@ def extract_stage_files(stage_data: bytes, stage_name: str, output_dir: Path,
     with open(output_dir / "_manifest.json", "w") as f:
         json.dump(manifest, f, indent=2)
 
+    # data.cnf -- the editable file list.  Refuse to write one that would
+    # rebuild into something other than this stage.
+    list_path = output_dir / FILE_LIST_NAME
+    bad_order = check_toc_order(entries)
+    if bad_order or bad_c_order:
+        list_path.unlink(missing_ok=True)
+        print(f"  WARNING: {stage_name}: TOC order {bad_order or '(c offsets)'} "
+              f"can't be expressed as {FILE_LIST_NAME}; rebuild this stage "
+              f"with --manifest or --raw")
+    else:
+        lines = [f"# {stage_name}: one file per line, in load order. "
+                 f"id defaults to GV_StrCode(name)."]
+        region = None
+        for entry in entries:
+            if entry.get("is_c_terminator"):
+                continue
+            if entry["family"] != region:
+                region = entry["family"]
+                lines.append(REGION_SECTIONS[chr(region)])
+            lines.append(list_lines[id(entry)])
+        list_path.write_text("\n".join(lines) + "\n")
+
     return manifest
 
 
-def extract_stage_dir(stage_dir_path: str, output_base: str = "."):
-    """Extract all stages and their files from STAGE.DIR."""
+def extract_stage_dir(stage_dir_path: str, output_base: str = ".",
+                      names=None, unpack_dars=False, stages=None):
+    """Extract stages and their files from STAGE.DIR.
+
+    ``stages`` is an optional collection of stage names; None extracts all.
+    """
     with open(stage_dir_path, "rb") as f:
         data = f.read()
 
     total_size = len(data)
     print(f"STAGE.DIR: {total_size} bytes ({total_size // SECTOR_SIZE} sectors)")
+    if names is not None:
+        print(f"Name dictionary: {len(names)} names"
+              + (f" ({names.rejected} entries rejected: hash mismatch)"
+                 if names.rejected else ""))
 
-    # Read master header (4 bytes)
+    # Read master header (4 bytes): the byte size of the master TOC entries
     master_header = struct.unpack_from("<I", data, 0)[0]
     print(f"Master header: 0x{master_header:08X}")
 
-    # Read master TOC entries (12 bytes each: 4-byte name + 4-byte padding + 4-byte block)
+    # Read master TOC entries (12 bytes each: 8-byte name + 4-byte block)
     master_entries = []
     pos = 4
 
@@ -361,6 +360,14 @@ def extract_stage_dir(stage_dir_path: str, output_base: str = "."):
         print("ERROR: No master TOC entries found!")
         sys.exit(1)
 
+    if stages is not None:
+        known = [e["name"] for e in master_entries]
+        unknown = sorted(set(stages) - set(known))
+        if unknown:
+            print(f"ERROR: no stage named {', '.join(unknown)}. "
+                  f"Stages: {' '.join(known)}")
+            sys.exit(1)
+
     output_dir = Path(output_base)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -370,6 +377,7 @@ def extract_stage_dir(stage_dir_path: str, output_base: str = "."):
         "master_header": master_header,
         "stages": [],
     }
+    stage_dirs = []
 
     # Extract each stage
     for idx, entry in enumerate(master_entries):
@@ -384,6 +392,17 @@ def extract_stage_dir(stage_dir_path: str, output_base: str = "."):
 
         stage_size = end_offset - start_offset
 
+        master_manifest["stages"].append({
+            "stage_name": stage_name,
+            "stage_index": idx,
+            "offset": start_offset,
+            "size": stage_size,
+            "block": entry["block"],
+        })
+        stage_dirs.append(f"stage_{idx:03d}_{stage_name}")
+        if stages is not None and stage_name not in stages:
+            continue
+
         print(f"[Stage {idx:3d}] {stage_name:8s} @ 0x{start_offset:08X} "
               f"(block {entry['block']}, {stage_size} bytes)")
 
@@ -397,43 +416,58 @@ def extract_stage_dir(stage_dir_path: str, output_base: str = "."):
         (stage_dir / "_raw_stage.bin").write_bytes(stage_data)
 
         # Extract files within stage
-        extract_stage_files(stage_data, stage_name, stage_dir, idx)
+        extract_stage_files(stage_data, stage_name, stage_dir, idx,
+                            names=names, unpack_dars=unpack_dars)
 
-        master_manifest["stages"].append({
-            "stage_name": stage_name,
-            "stage_index": idx,
-            "offset": start_offset,
-            "size": stage_size,
-            "block": entry["block"],
-        })
-
-    # Save master manifest
+    # Save master manifest and stage list.  A partial extraction into a tree
+    # that already has them must not clobber a user-edited stage order.
     manifest_path = output_dir / "_master_manifest.json"
-    with open(manifest_path, "w") as f:
-        json.dump(master_manifest, f, indent=2)
+    list_path = output_dir / STAGE_LIST_NAME
+    if stages is not None and (manifest_path.exists() or list_path.exists()):
+        print(f"\nKept the existing {manifest_path.name} and {STAGE_LIST_NAME}")
+    else:
+        with open(manifest_path, "w") as f:
+            json.dump(master_manifest, f, indent=2)
+        list_path.write_text(
+            "# Stage directories in archive order. The stage name written to the\n"
+            "# TOC is the directory name without its stage_NNN_ prefix.\n"
+            + "\n".join(stage_dirs) + "\n")
 
+    extracted = len(master_entries) if stages is None else len(set(stages))
     print(f"\n{'=' * 60}")
-    print(f"Extraction complete: {len(master_entries)} stages")
+    print(f"Extraction complete: {extracted} of {len(master_entries)} stages")
     print(f"Output: {output_dir.resolve()}")
     print(f"Master manifest: {manifest_path}")
     print(f"{'=' * 60}")
 
 
 def main():
-    if len(sys.argv) < 2:
-        print(f"Usage: {sys.argv[0]} <STAGE.DIR> [output_directory]")
-        print(f"  STAGE.DIR        - Path to the STAGE.DIR file")
-        print(f"  output_directory - Where to extract (default: .)")
+    parser = argparse.ArgumentParser(description="Extract every stage and file "
+                                                 "from an MGS1 STAGE.DIR")
+    parser.add_argument("stage_dir", help="Path to the STAGE.DIR file")
+    parser.add_argument("output_dir", nargs="?", default=".",
+                        help="Where to extract (default: .)")
+    parser.add_argument("--stage", help="Only extract these stages "
+                                        "(comma-separated names, e.g. s03a,d01a)")
+    parser.add_argument("--dar", action="store_true",
+                        help="Also unpack every .dar into a NAME.dar.d/ folder")
+    parser.add_argument("--no-names", action="store_true",
+                        help="Name files by hex id instead of the dictionary")
+    parser.add_argument("--dict", default=DEFAULT_DICTIONARY,
+                        help="Name dictionary (default: names/joydict.txt)")
+    args = parser.parse_args()
+
+    if not os.path.isfile(args.stage_dir):
+        print(f"ERROR: File not found: {args.stage_dir}")
         sys.exit(1)
 
-    stage_dir_path = sys.argv[1]
-    output_dir = sys.argv[2] if len(sys.argv) > 2 else "."
-
-    if not os.path.isfile(stage_dir_path):
-        print(f"ERROR: File not found: {stage_dir_path}")
-        sys.exit(1)
-
-    extract_stage_dir(stage_dir_path, output_dir)
+    names = load_names(args.dict, enabled=not args.no_names)
+    if not args.no_names and not len(names):
+        print("Note: no name dictionary, files will be named by hex id. "
+              "Run mgs_fetch_names.py to build names/joydict.txt.")
+    stages = set(args.stage.split(",")) if args.stage else None
+    extract_stage_dir(args.stage_dir, args.output_dir, names=names,
+                      unpack_dars=args.dar, stages=stages)
 
 
 if __name__ == "__main__":
