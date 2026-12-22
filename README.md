@@ -140,12 +140,11 @@ Working:
 - Byte-exact extract and rebuild of `STAGE.DIR`, including `.dar` archives
 - Editable file lists: add, remove, rename and reorder files and stages
 - Reference scanning for RADIO, DEMO, VOX and ZMOVIE
-- Reference patching for RADIO, DEMO and VOX
+- Reference patching for RADIO, DEMO and VOX (`sound -v` and the game-over voice `sound -g`)
 - `ZMOVIE.STR` movie table rewriting
 
 Known gaps (details in [TODO.md](TODO.md)):
 
-- VOX patching covers `sound -v` but not `sound -g`, the game-over voice line
 - RADIO patching preserves each reference's sector-span byte unless call sizes
   are supplied with `--radio-sizes`
 

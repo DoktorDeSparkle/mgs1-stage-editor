@@ -2,39 +2,17 @@
 
 ## 1. VOX adjusters miss `sound -g` (game-over vox)
 
-**Status:** confirmed, not yet fixed. Affects the tools in `mgs1-undub`, not this repo.
+**Status:** fixed in this repo's scanner (`mgs_stage_refs.py` now reports `sound -g`
+as a `vox` reference with `extra["option"] == "g"`; usa-d1 finds 2300, matching
+the original count). Identity, shift and blast-radius tests pass on jpn-d1 and usa-d1.
 
-`myScripts/StageDirTools/voxOffsetAdjuster.py` and the GUI's VOX pass
-(`mgs-qt-ui/mgs-undubbed-gui/src/mainwindow.py`, around the `adjustVoxOffsets`
-call) scan for the two-byte sequence `50 76`. That is the GCL option `-v`, so
-they catch `sound -v` and nothing else.
+**Still open:** the older tools in `mgs1-undub` (`myScripts/StageDirTools/voxOffsetAdjuster.py`
+and the Qt GUI's VOX pass) scan only `50 76` and still miss `-g`. Port the
+change there, or retire them in favour of `mgs_stage_offsets.py`.
 
-`sound` takes **two** options carrying a VOX.DAT block, and the scan only sees one:
-
-| option | bytes | handler (`src/Game/alert.c`) | refs in usa-d1 |
-|---|---|---|---|
-| `-v` | `50 76 06 0A <block BE32>` | `GM_VoxStream(voxCode, proc)` | 112 |
-| `-g` | `50 67 06 0A <block BE32>` | `GM_GameOverVox_800AB45C = value` | **2300** |
-
-Evidence that the `-g` hits are real and not pattern noise:
-
-- all 2300 land inside `.gcx` files — none in the `.bin` overlays, none in texture or audio data
-- only 27 distinct values
-- every value is a valid VOX.DAT block (VOX.DAT tops out at block 98,885)
-- the decomp names the destination `GM_GameOverVox`
-
-**Impact:** if VOX.DAT entries move, the game-over voice line
-keeps pointing at the old block. The existing adjuster will not report this,
-because it guards with `if oldBlock in blockMap` and simply never sees the ref.
-
-**Fix:** scan for the option, not the letter — reuse `scan_vox` in
-`mgs_stage_refs.py` and extend it to `-g`. The patch field and encoding are
-identical (4-byte big-endian block), so this is a scan-pattern change only.
-
-**Also unverified:** `50 6f 06 0A` (`-o`) — 50 hits in usa-d1, all in `.gcx`,
-all one value (0x175BA), which is a plausible VOX block. `radio -o` exists but
-takes a hash first, so this is some other command's `-o`. Identify the enclosing
-command before deciding whether it needs patching.
+**Also unverified:** `50 6f 06 0A` (`-o`) -- 50 hits in usa-d1, all in `.gcx`,
+all one value (0x175BA). Identify the enclosing command before deciding whether
+it needs patching.
 
 ## 2. ZMOVIE table of contents — closed
 
