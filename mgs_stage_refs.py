@@ -24,7 +24,8 @@ DEMO (-> DEMO.DAT), 12 bytes::
 
 VOX (-> VOX.DAT), variable::
 
-    50 76 <payload size> [0A <block BE32>]...
+    50 76 <payload size> [0A <block BE32>]...      sound -v  (GM_VoxStream)
+    50 67 06 0A <block BE32>                       sound -g  (game-over voice)
 
   Blocks are byte_offset / 0x800.  0xFFFFFFFF is a sentinel; block 0 means the
   line lives on the other disc.
@@ -79,7 +80,8 @@ FREQ_SET = frozenset(FREQ_NAMES)
 
 DEMO_TAG_A = bytes.fromhex("5073060a")
 DEMO_TAG_B = bytes.fromhex("50700408")
-VOX_TAG = bytes.fromhex("5076")
+VOX_TAG = bytes.fromhex("5076")        # sound -v
+VOX_GAMEOVER_TAG = bytes.fromhex("5067")  # sound -g: 50 67 06 0A <block BE32>
 
 NULL_REF = 0xFFFFFFFF
 
@@ -148,12 +150,26 @@ def scan_vox(buf, base, stage, ext):
     """Yield VOX references in ``buf``.
 
     A single Pv tag can carry several 0x0A-prefixed block values; each one is
-    reported separately so it can be patched independently.
+    reported separately so it can be patched independently.  The game-over
+    voice (``sound -g``, tag Pg) carries exactly one block and is matched only
+    in its full ``50 67 06 0A`` form; its reference has ``option`` "g" in the
+    metadata ("v" for the others).
     """
     n = len(buf)
     i = 0
     while i < n - 2:
-        if buf[i:i + 2] != VOX_TAG:
+        tag = buf[i:i + 2]
+        if tag == VOX_GAMEOVER_TAG:
+            if (i + 8 <= n and buf[i + 2] == 0x06 and buf[i + 3] == 0x0A):
+                block = struct.unpack_from(">I", buf, i + 4)[0]
+                yield Reference("vox", base + i, base + i + 4, 4,
+                                block if block == NULL_REF else block * SECTOR_SIZE,
+                                stage, ext, {"block": block, "option": "g"})
+                i += 8
+            else:
+                i += 1
+            continue
+        if tag != VOX_TAG:
             i += 1
             continue
 
@@ -169,7 +185,7 @@ def scan_vox(buf, base, stage, ext):
                 block = struct.unpack_from(">I", buf, pos + 1)[0]
                 yield Reference("vox", base + i, base + pos + 1, 4,
                                 block if block == NULL_REF else block * SECTOR_SIZE,
-                                stage, ext, {"block": block})
+                                stage, ext, {"block": block, "option": "v"})
                 pos += 5
             else:
                 pos += 1
