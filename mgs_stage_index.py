@@ -7,9 +7,9 @@ anything to disk, so that tools which hunt for byte patterns (radio call refs,
 demo refs, VOX refs, ...) can scan only the regions that can actually contain
 them instead of sweeping the whole 70 MB archive.
 
-GCL bytecode -- the only place reference tags live -- is stored in the stage
-binary ('s','b' -> .sb) and in the GCX script files ('g','c' and the packed
-'c','g' -> .gcx).  Everything else is textures, models, audio and animation,
+GCL bytecode -- the only place reference tags live -- is stored in the GCX
+script files (extension letter 'g' -> .gcx).  The stage overlay (.bin, loaded
+from the .sound region) is scanned too, since it is code.  Everything else is textures, models, audio and animation,
 which both wastes scan time and produces false-positive matches.
 
 Usage as a module:
@@ -20,7 +20,7 @@ Usage as a module:
         scan(data, region.start, region.end)
 
 Usage as a script (diagnostics):
-    python3 mgs_stage_index.py STAGE.DIR [--ext gcx,sb] [--stage s10a]
+    python3 mgs_stage_index.py STAGE.DIR [--ext gcx,bin] [--stage s10a]
 """
 
 import argparse
@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from mgs_stage_extract import SECTOR_SIZE, align_up, get_extension, read_toc_entries
 
 # File types that hold GCL bytecode, and therefore reference tags.
-CODE_EXTENSIONS = frozenset({"gcx", "sb"})
+CODE_EXTENSIONS = frozenset({"gcx", "bin"})
 
 
 @dataclass(frozen=True)

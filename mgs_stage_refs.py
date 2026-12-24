@@ -3,7 +3,7 @@
 MGS1 PSX STAGE.DIR Reference Scanner
 
 One place that knows how STAGE.DIR points at the other game archives.  GCL
-bytecode embeds these references, so every scan runs over the .sb / .gcx
+bytecode embeds these references, so every scan runs over the .bin / .gcx
 regions located by mgs_stage_index rather than over the whole 70 MB file.
 
 Reference formats
@@ -93,7 +93,7 @@ class Reference:
     value_len: int      # width of the patchable value in bytes
     offset: int         # decoded byte offset into the target archive
     stage: str          # stage the reference lives in
-    ext: str            # file type it was found in ("sb" / "gcx")
+    ext: str            # file type it was found in ("bin" / "gcx")
     extra: dict         # kind-specific detail (freq, span, block, ...)
 
     @property

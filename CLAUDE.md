@@ -11,24 +11,36 @@ The project has no external dependencies—it uses only Python standard library 
 ## Common Commands
 
 ```bash
-# Extract a STAGE.DIR file
-python3 mgs_stage_extract.py STAGE.DIR [output_directory]
+# Build names/joydict.txt from JoyDict (once; not committed, JoyDict has no license)
+python3 mgs_fetch_names.py
 
-# Recompile from extracted files (recalculates sizes in TOC)
+# Extract a STAGE.DIR file (dictionary names; --dar also unpacks every .dar)
+python3 mgs_stage_extract.py STAGE.DIR [output_directory] [--dar] [--no-names] \
+    [--stage s03a,d01a]
+
+# Recompile from stages.txt + data.cnf (default; .dar.d folders packed back in)
 python3 mgs_stage_recompile.py <extracted_directory> [output_STAGE.DIR]
 
-# Recompile using raw stage blobs (faster, preserves exact stage internals)
-# This produces byte-for-byte identical output
+# Recompile from _manifest.json raw TOC entries, or from raw stage blobs
+python3 mgs_stage_recompile.py <extracted_directory> [output_STAGE.DIR] --manifest
 python3 mgs_stage_recompile.py <extracted_directory> [output_STAGE.DIR] --raw
 
-# Run round-trip test (extract → recompile → verify hash match)
+# Unpack / pack one .dar archive
+python3 mgs_dar.py unpack 0000.dar [0000.dar.d]
+python3 mgs_dar.py pack   0000.dar.d [0000.dar]
+
+# Run round-trip test (.dar round-trip, extract, recompile all three ways)
 python3 mgs_stage_test.py STAGE.DIR
+
+# Edit and guard tests for list mode (odd-size edits, add/rename, .dar edits,
+# stage reorder, and every refusal)
+python3 mgs_stage_list_test.py STAGE.DIR
 
 # Compare two STAGE.DIR files with detailed diff analysis
 python3 mgs_stage_diff.py <original> <recompiled> [extracted_directory]
 
 # Index the files inside a STAGE.DIR (per-extension totals, region listing)
-python3 mgs_stage_index.py STAGE.DIR [--summary] [--ext gcx,sb] [--stage s10a]
+python3 mgs_stage_index.py STAGE.DIR [--summary] [--ext gcx,bin] [--stage s10a]
 
 # Report the references STAGE.DIR holds into RADIO.DAT / DEMO.DAT / VOX.DAT
 python3 mgs_stage_offsets.py STAGE.DIR --report [--integral]
@@ -65,23 +77,27 @@ STAGE.DIR (master archive)
 │  └─ Padded to 0x800 boundary
 │
 └─ Stage Data Blocks (sector-aligned, starting at 0x800)
-   └─ Each Stage:
+   └─ Each Stage (DATACNF, src/libfs/datacnf.h in the decomp):
       ├─ Stage TOC (8-byte entries, different from master)
-      │  ├─ Header: [word0: uint16][sectors: uint16]
-      │  ├─ File entries: [file_id: uint16][family: uint8][type: uint8][size/offset: uint32]
+      │  ├─ Header: [toc_sectors: uint8][pad: uint8][stage sectors: uint16]
+      │  ├─ File entries: [id: uint16][region: uint8][ext letter: uint8][size/offset: uint32]
       │  └─ Terminator: 8 zero bytes
       └─ File Data
-         ├─ Normal files listed BEFORE the c-terminator (each 0x800-aligned)
+         ├─ Files listed BEFORE the c-terminator (each 0x800-aligned)
          ├─ C-family packed region (0x800-aligned start, members 4-byte aligned)
-         └─ Normal files listed AFTER the c-terminator (each 0x800-aligned)
+         └─ Files listed AFTER the c-terminator (each 0x800-aligned)
 ```
 
-Stage TOC entry order is always `n+ c+ T n*` — a run of normal entries, a run
-of packed c-family entries, the c-family terminator, then any remaining normal
-entries. Normal entries are never interleaved among the packed ones. The
-entries after the terminator are ordinary sector-aligned files whose data
-resumes at the next sector boundary past the packed region; **the TOC does not
-end at the c-family terminator**, it ends at the 8-byte zero terminator.
+The header's first byte is the number of sectors the TOC occupies — the loader
+decrements it once per sector read (`StageConfigReadyCallback`). It is 1 on
+every retail stage, but a stage with more than ~253 files needs 2.
+
+Stage TOC entry order is always `s? r? n* c+ T s*` on all six retail discs —
+the overlay `.bin`, `.dar` archives, the packed `.cache` files, the c-family
+terminator, then sound data. The entries after the terminator are ordinary
+sector-aligned files whose data resumes at the next sector boundary past the
+packed region; **the TOC does not end at the c-family terminator**, it ends at
+the 8-byte zero terminator.
 
 ### Critical Alignment Rules
 
@@ -94,35 +110,114 @@ end at the c-family terminator**, it ends at the 8-byte zero terminator.
 
 ### File Type System
 
-Files are identified by `(family_byte, type_byte)` pairs:
-- Family byte: First character of file type (e.g., 's'=stage, 'd'=dar, 'p'=pcx, 'c'=packed)
-- Type byte: Second character or sub-type identifier
-- Extensions are mapped through `EXTENSION_MAP` in mgs_stage_extract.py
+A TOC entry's three identifying bytes are (`DATACNF_TAG` in the decomp):
+- **id** — `GV_StrCode(basename)`, a 16-bit hash (`mgs_names.strcode`)
+- **region** — where the file is loaded (`src/libfs/stageld.c`):
+  `s` .sound, `r` .resident, `n` .nocache, `c` .cache
+- **ext letter** — the extension's first letter; the game dispatches loaders on it
 
-**C-family packed files** (`family=0x63='c'`):
+The manifests still call region and letter `family` and `type`. They are not a
+two-character extension: `s,b` is a `.bin` in the sound region (the stage
+overlay), not an `.sb` file.
+
+| region | letters seen on retail discs |
+|---|---|
+| `s` .sound | `b` .bin (overlay), `w` .wvx, `e` .efx, `m` .mdx |
+| `r` .resident, `n` .nocache | `d` .dar (always walked as a DAR archive) |
+| `c` .cache | `k` .kmd, `l` .lit, `h` .hzm, `g` .gcx, `o` .oar, `p` .pcx, `i` .img, `r` .rar, `s` .sgt, `z` .zmd, `c` .con |
+
+`mgs_names.EXT_BY_LETTER` is the letter → extension table; unknown letters
+extract as `.xNN`. Only `.dar` entries ever repeat an (id, letter) pair in one
+stage (they all have id 0); a repeat in `.cache` would collide in the game's
+file cache, so the recompiler refuses one.
+
+**C-family packed files** (`region=0x63='c'`):
 - Their "size" field in TOC is actually a **relative offset** within the c-family data region
 - All c-family files are packed together with 4-byte alignment (not sector alignment)
-- Terminated by special entry with `type=0xFF` containing total size of c-family data
-- C-family extensions based on type byte:
-  - `c,k` (0x63,0x6B) → .kmd (model files)
-  - `c,l` (0x63,0x6C) → .lit (lights data)
-  - `c,h` (0x63,0x68) → .hzm (hazard/collision)
-  - `c,g` (0x63,0x67) → .gcx (bytecode functions)
-  - `c,p` (0x63,0x70) → .pcc (packed PCX bitmaps)
-  - `c,i` (0x63,0x69) → .img (generic image)
-  - `c,r` (0x63,0x72) → .rar (archives)
-  - `c,s` (0x63,0x73) → .sgt (stage sound/generic)
-  - `c,z` (0x63,0x7A) → .zmd (animation data)
-  - `c,c` (0x63,0x63) → .con (generic/variable)
+- Terminated by special entry with `letter=0xFF` containing total size of c-family data
 
-`c,o` (0x63,0x6F) → .oar is packed like every other c-family type. Its TOC
-value is a *relative offset*, and the offsets of the `c,o` entries interleave
-monotonically with the surrounding `c,k` entries, which is how you can tell.
-Treating it as a size inflates every later offset past the end of the stage.
+`.oar` in `.cache` is packed like every other c-family type. Its TOC value is a
+*relative offset*, and the offsets interleave monotonically with the
+surrounding `.kmd` entries. Treating it as a size inflates every later offset
+past the end of the stage.
+
+### Names
+
+Original filenames are not stored. `names/joydict.txt` maps `id.letter` to a
+name. It is built by `mgs_fetch_names.py` from a pinned commit of
+[JoyDict](https://github.com/Joy-Division/JoyDict) (`mgs1/stage.dir/common.txt`
+and `mgs1/stage.dar/common.txt`), computing each id with `GV_StrCode` rather
+than trusting a table. JoyDict has no license, so the file is gitignored and
+never committed. Without it, extraction names everything by hex id.
+Every entry is checked against `GV_StrCode` on load and mismatches are dropped.
+
+Names are unique **ignoring case**. JoyDict has pairs like `m07_wc_wash4.pcx` /
+`M07_wc_wash4.pcx` in one `.dar`; on a case-insensitive filesystem (macOS,
+Windows) writing both leaves one file with the other's bytes, which rebuilt a
+wrong `.dar` without any error until this was fixed. The second name gets a
+`_1` suffix and an explicit id, and the list readers refuse two lines that
+differ only in case.
+Where several names share a hash, one mentioning the stage wins and the rest
+are noted in data.cnf as `# also: …`. Anything without a name falls back to its
+hex id. Six real names look like hex ids (`d03a.bin`…), which is why data.cnf
+spells out the id for any hex-looking stem.
+
+### DAR archives
+
+A `.dar` (the payload of an `r`/`n` entry) has no header: members sit back to
+back, each `[id: uint16][ext letter: uint16][size: uint32][data]`, with no
+alignment (`DARFILE_TAG`, walked by `LoadDataArchives`). Every one of the
+~19,000 members on each retail disc parses cleanly with the high ext byte 0.
+`mgs_dar.py` is ported from `mgs1-scripts/StageDirTools/extractDar.py` and
+`assmembleDar.py`, and still packs folders those scripts wrote.
+
+### File Lists
+
+The default rebuild source. Edit these to add, remove, rename or reorder:
+
+**`stages.txt`** — stage directories in archive order. `--stage` extraction still
+writes every stage here (and leaves an existing `stages.txt` alone), so a
+partial extraction refuses to recompile instead of producing a partial archive. The TOC name is the
+directory name without its `stage_NNN_` prefix, so a new stage can simply be
+a directory called `mystage`.
+
+**`stage_NNN_name/data.cnf`** — the stage's files in TOC order under
+`.sound` / `.resident` / `.nocache` / `.cache` section headings. The id is
+`GV_StrCode(stem)` unless the line gives `id=XXXX`. The c-family terminator is
+implied by the end of the `.cache` section.
+
+```
+.sound
+d03a.bin             id=c6f3
+.nocache
+0000.dar             id=0000
+.cache
+03a.kmd
+scenerio.gcx
+.sound
+wv000011.wvx
+```
+
+**`NAME.dar.d/_dar.txt`** — members of an unpacked `.dar`, same syntax, plus a
+`# source-sha1` line. On rebuild the folder wins if only it changed, the `.dar`
+wins if only it changed, and the build refuses if both did.
+
+The list recompiler refuses, rather than guesses, on: a bare hex-looking name
+without `id=`, files on disk that aren't listed, listed files that are missing,
+empty files, a `.dar` outside `.resident`/`.nocache`, a non-sound type in
+`.sound`, duplicate `.cache` ids, section order other than `[srn]* c+ s*`, a
+stage name over 8 characters or repeated, and TOC/stage/master sizes past their
+field limits. Nothing is written when it refuses. `*.bak` files (left by
+`mgs1-scripts` `patchOverlays.py --in-place`) are ignored.
+
+The overlay patcher in `mgs1-scripts/StageDirTools` finds each stage's overlay
+through `_manifest.json` (region `s`, letter `b`), so it works on both `.sb`
+and `.bin` extractions and never picks up `_raw_stage.bin`.
 
 ### Manifest System
 
-Both extract and recompile operations use JSON manifests:
+Extraction also writes JSON manifests (used by `--manifest` and by
+`mgs_stage_diff.py`):
 
 **Master manifest** (`_master_manifest.json`):
 - Contains master header values and raw TOC entries (as hex strings)
@@ -143,25 +238,24 @@ Both extract and recompile operations use JSON manifests:
 ### Workflow Patterns
 
 **Typical modification workflow:**
-1. Extract: `mgs_stage_extract.py STAGE.DIR extracted/`
-2. Modify individual files in `extracted/stage_XXX_YYYY/`
+1. Extract: `mgs_stage_extract.py STAGE.DIR extracted/ --dar`
+2. Edit files, `data.cnf`, `.dar.d/` folders or `stages.txt`
 3. Recompile: `mgs_stage_recompile.py extracted/ STAGE_new.DIR`
-4. Test: `mgs_stage_test.py STAGE_new.DIR`
-5. If tests fail: `mgs_stage_diff.py STAGE.DIR STAGE_new.DIR extracted/`
+4. If the output looks wrong: `mgs_stage_diff.py STAGE.DIR STAGE_new.DIR extracted/`
 
 **Raw mode workflow** (when not modifying individual files):
 1. Extract once to get structure
-2. Modify stage selection/order in master manifest
-3. Recompile with `--raw` flag—uses `_raw_stage.bin` blobs directly
-4. Much faster, preserves exact stage internals
+2. Recompile with `--raw` flag—uses `_raw_stage.bin` blobs directly
+3. Preserves exact stage internals
 
 ### Size Field Handling
 
-When recompiling from manifests (non-raw mode):
-- **Master TOC**: Update each stage's size to match rebuilt stage blob length
-- **Stage TOC normal files**: Update size to actual file data length
-- **Stage TOC c-family**: Update offsets based on actual layout, terminator gets total size
-- **Master header word1**: Update to total size in sectors
+When recompiling from file lists or manifests (non-raw mode):
+- **Master header**: byte size of the stage entries (stage count × 12)
+- **Master TOC**: each stage's block follows from the previous stage's sectors
+- **Stage header**: TOC sector count and total stage sectors
+- **Stage TOC normal files**: size = actual file data length
+- **Stage TOC c-family**: offsets from the actual 4-byte-aligned layout, terminator gets total size
 
 This ensures the recompiled archive accurately reflects any file modifications.
 
@@ -169,9 +263,10 @@ This ensures the recompiled archive accurately reflects any file modifications.
 
 ### Deduplication in Extraction
 
-Multiple files can have the same extension and file_id. The extractor uses a counter suffix:
-- First occurrence: `{file_id:04x}.{ext}`
-- Subsequent: `{file_id:04x}_{counter}.{ext}`
+Multiple files in a stage can resolve to the same filename (every `.dar` has
+id 0). The extractor adds a counter suffix — `0000.dar`, `0000_1.dar` — and
+writes the id explicitly in data.cnf, since the suffixed name no longer hashes
+to it.
 
 ### TOC Raw Preservation
 
@@ -196,7 +291,7 @@ If round-trip fails, use `mgs_stage_diff.py` to identify:
 ## Cross-Archive References
 
 STAGE.DIR points at the other game archives from inside GCL bytecode, so every
-reference lives in a `.sb` (stage binary) or `.gcx` (script) file. `mgs_stage_index.py`
+reference lives in a `.gcx` (script) file or the `.bin` stage overlay. `mgs_stage_index.py`
 locates those regions — about 14% of the archive — and the scanners sweep only
 them. That is ~5-7x faster than a whole-file scan and it also removes false
 positives: a full sweep of usa-d1 turns up 47 extra VOX "references" in .dar /
@@ -304,4 +399,5 @@ This project requires **Python 3.x** (uses f-strings, pathlib, type hints in som
 
 No external dependencies required—only stdlib imports:
 - `sys`, `os`, `struct`, `json`, `pathlib`
-- `hashlib`, `tempfile`, `shutil` (for testing)
+- `hashlib`, `re`, `argparse`
+- `tempfile`, `shutil` (for testing)

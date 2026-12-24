@@ -1,169 +1,140 @@
 #!/usr/bin/env python3
 """
 MGS1 STAGE.DIR Round-Trip Test
-Extracts a STAGE.DIR, recompiles it, and compares SHA-256 hashes.
+Extracts a STAGE.DIR, recompiles it every way, and compares SHA-256 hashes.
 
 Usage:
-  python3 mgs_stage_test.py <STAGE.DIR>
+  python3 mgs_stage_test.py <STAGE.DIR> [--keep]
 
 This will:
-  1. Extract STAGE.DIR to a temp directory
-  2. Recompile from the extracted files to STAGE_recompiled.DIR
-  3. Also recompile in --raw mode to STAGE_raw_recompiled.DIR
-  4. Compare SHA-256 hashes of all three files
-  5. Report pass/fail
+  1. Round-trip every .dar archive in memory (mgs_dar.parse / build)
+  2. Extract STAGE.DIR with dictionary names and every .dar unpacked
+  3. Recompile from stages.txt + data.cnf (list mode, .dar packed from folders)
+  4. Recompile from _manifest.json
+  5. Recompile from _raw_stage.bin blobs
+  6. Require all three to match the original byte for byte
 """
 
-import sys
-import os
+import argparse
+import contextlib
 import hashlib
-import tempfile
+import io
+import os
 import shutil
-from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import mgs_dar
+import mgs_stage_extract
+import mgs_stage_recompile
+from mgs_names import load_names
+from mgs_stage_index import build_index
 
 
 def sha256_file(filepath: str) -> str:
-    """Compute SHA-256 hash of a file."""
     h = hashlib.sha256()
     with open(filepath, "rb") as f:
-        while True:
-            chunk = f.read(8192)
-            if not chunk:
-                break
+        for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
 
 
-def file_size(filepath: str) -> int:
-    return os.path.getsize(filepath)
+def quietly(fn, *args, **kwargs):
+    """Run fn with stdout captured; return (result, captured text)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        result = fn(*args, **kwargs)
+    return result, buf.getvalue()
 
 
-def run_test(stage_dir_path: str):
+def dar_round_trip(data: bytes):
+    """Return (archives, members, failures) for every .dar in the archive."""
+    archives = members = failures = 0
+    for region in build_index(data):
+        if region.ext != "dar":
+            continue
+        archives += 1
+        blob = data[region.start:region.end]
+        try:
+            parsed = mgs_dar.parse(blob)
+            members += len(parsed)
+            if mgs_dar.build(parsed) != blob:
+                raise mgs_dar.DarError("rebuild differs")
+        except mgs_dar.DarError as e:
+            failures += 1
+            print(f"  ✗ {region.stage_name} {region.file_id:04x}.dar: {e}")
+    return archives, members, failures
+
+
+def run_test(stage_dir_path: str, keep=False):
     """Run the full round-trip test."""
     if not os.path.isfile(stage_dir_path):
         print(f"ERROR: File not found: {stage_dir_path}")
         sys.exit(1)
 
-    original_hash = sha256_file(stage_dir_path)
-    original_size = file_size(stage_dir_path)
-    print(f"Original STAGE.DIR:")
-    print(f"  Path: {stage_dir_path}")
-    print(f"  Size: {original_size} bytes")
-    print(f"  SHA-256: {original_hash}")
-    print()
+    with open(stage_dir_path, "rb") as f:
+        data = f.read()
+    original_hash = hashlib.sha256(data).hexdigest()
+    print(f"Original: {stage_dir_path}")
+    print(f"  {len(data)} bytes, SHA-256 {original_hash}\n")
 
-    # Create temp directory for extraction
+    all_pass = True
     tmpdir = tempfile.mkdtemp(prefix="mgs_test_")
     extract_dir = os.path.join(tmpdir, "extracted")
-    recompiled_manifest = os.path.join(tmpdir, "STAGE_recompiled.DIR")
-    recompiled_raw = os.path.join(tmpdir, "STAGE_raw_recompiled.DIR")
-
     try:
-        # Import our tools
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        sys.path.insert(0, script_dir)
+        archives, members, failures = dar_round_trip(data)
+        ok = failures == 0 and archives > 0
+        all_pass &= ok
+        print(f"{'✓' if ok else '✗'} .dar round-trip: {archives} archives, "
+              f"{members} members, {failures} failures")
 
-        # --- Step 1: Extract ---
-        print("=" * 60)
-        print("STEP 1: Extracting STAGE.DIR...")
-        print("=" * 60)
-        import mgs_stage_extract
-        mgs_stage_extract.extract_stage_dir(stage_dir_path, extract_dir)
-        print()
+        _, log = quietly(mgs_stage_extract.extract_stage_dir, stage_dir_path,
+                         extract_dir, names=load_names(), unpack_dars=True)
+        warnings = [l for l in log.splitlines() if "WARNING" in l]
+        for line in warnings:
+            print(f"  {line.strip()}")
+        all_pass &= not warnings
+        print(f"{'✓' if not warnings else '✗'} extract (names, .dar unpacked): "
+              f"{len(warnings)} warnings")
 
-        # --- Step 2: Recompile from manifest ---
-        print("=" * 60)
-        print("STEP 2: Recompiling from manifest (individual files)...")
-        print("=" * 60)
-        import mgs_stage_recompile
-        mgs_stage_recompile.recompile_stage_dir(
-            extract_dir, recompiled_manifest, use_raw=False
-        )
-        print()
-
-        # --- Step 3: Recompile from raw blobs ---
-        print("=" * 60)
-        print("STEP 3: Recompiling from raw stage blobs...")
-        print("=" * 60)
-        mgs_stage_recompile.recompile_stage_dir(
-            extract_dir, recompiled_raw, use_raw=True
-        )
-        print()
-
-        # --- Step 4: Compare hashes ---
-        print("=" * 60)
-        print("RESULTS")
-        print("=" * 60)
-
-        manifest_hash = sha256_file(recompiled_manifest)
-        manifest_size = file_size(recompiled_manifest)
-        raw_hash = sha256_file(recompiled_raw)
-        raw_size = file_size(recompiled_raw)
-
-        print(f"\n{'File':<35} {'Size':>12} {'SHA-256'}")
-        print(f"{'-'*35} {'-'*12} {'-'*64}")
-        print(f"{'Original':<35} {original_size:>12} {original_hash}")
-        print(f"{'Recompiled (manifest)':<35} {manifest_size:>12} {manifest_hash}")
-        print(f"{'Recompiled (raw)':<35} {raw_size:>12} {raw_hash}")
-
-        print()
-
-        # Check results
-        all_pass = True
-
-        if manifest_hash == original_hash:
-            print("✓ MANIFEST recompile: EXACT MATCH")
-        else:
-            print("✗ MANIFEST recompile: MISMATCH")
-            print(f"  Size diff: {manifest_size - original_size:+d} bytes")
-            all_pass = False
-
-        if raw_hash == original_hash:
-            print("✓ RAW recompile: EXACT MATCH")
-        else:
-            print("✗ RAW recompile: MISMATCH")
-            print(f"  Size diff: {raw_size - original_size:+d} bytes")
-            all_pass = False
-
-        if manifest_hash == raw_hash:
-            print("✓ Both recompilations produce identical output")
-        else:
-            print("✗ Manifest and raw recompilations differ")
-            all_pass = False
+        results = {}
+        for mode in ("list", "manifest", "raw"):
+            out = os.path.join(tmpdir, f"STAGE_{mode}.DIR")
+            try:
+                quietly(mgs_stage_recompile.recompile_stage_dir, extract_dir,
+                        out, mode=mode)
+                results[mode] = sha256_file(out)
+            except Exception as e:     # report and keep testing the other modes
+                results[mode] = f"error: {e}"
+            ok = results[mode] == original_hash
+            all_pass &= ok
+            print(f"{'✓' if ok else '✗'} {mode:<8} recompile: "
+                  f"{'EXACT MATCH' if ok else results[mode]}")
 
         print()
         if all_pass:
             print("🎉 ALL TESTS PASSED - Perfect round-trip!")
         else:
-            print("⚠  TESTS FAILED - Run mgs_stage_diff.py to diagnose differences")
-            print(f"  Original:   {stage_dir_path}")
-            print(f"  Manifest:   {recompiled_manifest}")
-            print(f"  Raw:        {recompiled_raw}")
-
-            # Copy recompiled files to working directory for inspection
-            shutil.copy2(recompiled_manifest, "./STAGE_recompiled.DIR")
-            shutil.copy2(recompiled_raw, "./STAGE_raw_recompiled.DIR")
-            print(f"\n  Copies saved to current directory for diff analysis.")
-
+            print("⚠  TESTS FAILED - run mgs_stage_diff.py on the outputs in "
+                  f"{tmpdir}")
         return all_pass
 
     finally:
-        # Clean up temp directory
-        # Keep it around if tests failed so user can inspect
-        if all_pass:
+        if all_pass and not keep:
             shutil.rmtree(tmpdir, ignore_errors=True)
         else:
             print(f"\n  Temp directory preserved: {tmpdir}")
 
 
 def main():
-    if len(sys.argv) < 2:
-        print(f"Usage: {sys.argv[0]} <STAGE.DIR>")
-        print(f"  Runs a round-trip test: extract → recompile → hash compare")
-        sys.exit(1)
-
-    success = run_test(sys.argv[1])
-    sys.exit(0 if success else 1)
+    parser = argparse.ArgumentParser(description="Extract → recompile → hash compare")
+    parser.add_argument("stage_dir", help="Path to STAGE.DIR")
+    parser.add_argument("--keep", action="store_true",
+                        help="Keep the temp directory even when tests pass")
+    args = parser.parse_args()
+    sys.exit(0 if run_test(args.stage_dir, args.keep) else 1)
 
 
 if __name__ == "__main__":

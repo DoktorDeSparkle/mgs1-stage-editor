@@ -24,3 +24,6 @@ radio_call_mapping.json
 scan_results/
 *-Iseeva.json
 *.xml
+
+# JoyDict filename lists carry no license; build locally with mgs_fetch_names.py
+names/joydict.txt

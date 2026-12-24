@@ -196,7 +196,7 @@ def main():
     parser.add_argument("--report", action="store_true",
                         help="Scan and summarise only; write nothing")
     parser.add_argument("--full", action="store_true",
-                        help="Scan every file rather than just .sb/.gcx "
+                        help="Scan every file rather than just .bin/.gcx "
                              "(slower, and prone to false positives)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
@@ -224,7 +224,7 @@ def main():
                   if extensions is None or r.ext in extensions)
     print(f"  {len(index)} files; scanning {scanned} bytes "
           f"({scanned / len(data) * 100:.1f}% of the archive"
-          f"{'' if args.full else ', .sb/.gcx only'})")
+          f"{'' if args.full else ', .bin/.gcx only'})")
 
     kinds = tuple(k for k, _ in jobs) if jobs else ALL_KINDS
     refs = R.find_references(bytes(data), kinds=kinds, integral=args.integral,
