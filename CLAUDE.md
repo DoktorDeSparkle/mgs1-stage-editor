@@ -21,6 +21,9 @@ python3 mgs_stage_extract.py STAGE.DIR [output_directory] [--dar] [--no-names] \
 # Recompile from stages.txt + data.cnf (default; .dar.d folders packed back in)
 python3 mgs_stage_recompile.py <extracted_directory> [output_STAGE.DIR]
 
+# Same, but with a folder of changed files laid over the extraction (repeatable)
+python3 mgs_stage_recompile.py <extracted_directory> [output_STAGE.DIR] --overlay <overlay_directory>
+
 # Recompile from _manifest.json raw TOC entries, or from raw stage blobs
 python3 mgs_stage_recompile.py <extracted_directory> [output_STAGE.DIR] --manifest
 python3 mgs_stage_recompile.py <extracted_directory> [output_STAGE.DIR] --raw

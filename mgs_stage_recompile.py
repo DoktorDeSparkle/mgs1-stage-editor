@@ -511,6 +511,11 @@ def main():
     parser = argparse.ArgumentParser(description="Rebuild STAGE.DIR from an "
                                                  "extracted directory")
     parser.add_argument("input_dir", help="Directory made by mgs_stage_extract.py")
+    parser.add_argument("--overlay", action="append", default=[], metavar="DIR",
+                        help="Folder mirroring the extraction's layout whose "
+                             "files replace the extracted ones (repeatable, "
+                             "later wins); the extraction is left untouched. "
+                             "See mgs_stage_overlay.py")
     parser.add_argument("output", nargs="?", default="./STAGE_recompiled.DIR",
                         help="Output file (default: ./STAGE_recompiled.DIR)")
     group = parser.add_mutually_exclusive_group()
@@ -525,12 +530,30 @@ def main():
         sys.exit(1)
 
     mode = "raw" if args.raw else "manifest" if args.manifest else None
+    if args.overlay and mode in ("raw", "manifest"):
+        print("ERROR: --overlay only works with the default list mode")
+        sys.exit(1)
+    tree = None
     try:
-        recompile_stage_dir(args.input_dir, args.output, mode=mode)
-    except (StageBuildError, FileListError, mgs_dar.DarError) as e:
+        source = args.input_dir
+        if args.overlay:
+            import mgs_stage_overlay
+            tree, replaced = mgs_stage_overlay.apply_overlays(
+                Path(args.input_dir), args.overlay)
+            source = str(tree)
+            print(f"Overlay: {len(replaced)} file(s) replace the extraction")
+            for r in replaced:
+                print(f"  {r}")
+        recompile_stage_dir(source, args.output, mode=mode)
+    except (StageBuildError, FileListError, mgs_dar.DarError,
+            mgs_stage_overlay.OverlayError if args.overlay else ()) as e:
         print(f"\nERROR: {e}")
         print("Nothing was written.")
         sys.exit(1)
+    finally:
+        if tree is not None:
+            import shutil
+            shutil.rmtree(tree, ignore_errors=True)
 
 
 if __name__ == "__main__":

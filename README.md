@@ -38,6 +38,9 @@ Verified on all six retail discs:
 | USA | ✓ | ✓ |
 | Integral | ✓ | ✓ |
 
+Also tested: the US *VR Missions* disc (`SLUS_009.57`, its own `STAGE.DIR`). The
+Integral VR Missions disc has not been tested.
+
 "Verified" means extract → recompile reproduces the original `STAGE.DIR`
 byte-for-byte, and the reference patcher passes its identity, shift and
 blast-radius tests. Integral discs need `--integral` for RADIO references; the
@@ -55,6 +58,7 @@ patcher detects the mismatch and refuses to write if you forget.
 | `mgs_fetch_names.py` | Download JoyDict's filename lists and build the local name dictionary |
 | `mgs_stage_test.py` | Round-trip test: extract, recompile all three ways, compare hashes |
 | `mgs_stage_list_test.py` | Edit and guard tests: odd-size edits, added and renamed files, `.dar` edits, stage reordering, every refusal |
+| `mgs_stage_overlay.py`, `mgs_stage_overlay_test.py` | `--overlay` folders: replace files at rebuild time without touching the extraction |
 | `mgs_stage_diff.py` | Locate differences between two `STAGE.DIR` files |
 | `mgs_stage_index.py` | Map every file in the archive in memory, without extracting |
 
@@ -80,6 +84,24 @@ original MGS1 filenames. JoyDict has no license, so it is not included here:
 `mgs_fetch_names.py` downloads it from a pinned commit into `names/joydict.txt`
 (gitignored). Without it, or with `--no-names`, files are named by hex id.
 `--stage s03a,d01a` extracts only the named stages.
+
+### Replacing files: edit in place, or use an overlay
+
+Recompile reads the extracted folder, so you can overwrite a file there. That
+loses the original, so you can also keep your changes in a separate overlay
+folder that mirrors the extraction's layout and holds only what you changed:
+
+```bash
+python3 mgs_stage_recompile.py extracted/ STAGE_new.DIR --overlay mods/
+```
+
+`mods/stage_041_s11g/0000.dar.d/1732.pcx` replaces that member and
+`mods/stage_041_s11g/foo.gcx` replaces that file. `--overlay` can be repeated
+and the later folder wins. Overlay files must already exist in the extraction
+(add new files to the extraction and list them in `data.cnf`), may not be empty,
+and can't be layout files (`stages.txt`, `data.cnf`, `_dar.txt`). The extraction
+is never modified. Check an overlay build with
+`python3 mgs_stage_overlay_test.py STAGE.DIR`.
 
 ### Cross-archive references
 
